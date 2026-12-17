@@ -18,6 +18,13 @@
 #ifndef _WIN32
 #include <unistd.h>
 #endif
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#if !TARGET_OS_IPHONE
+#include <mach-o/dyld.h>
+#include <filesystem>
+#endif
+#endif
 
 namespace hl {
 static FILE* s_bootLog = nullptr;
@@ -46,6 +53,17 @@ int main(int argc, char** argv) {
   if (argc > 0 && argv && argv[0]) {
     Platform::setExecutablePath(argv[0]);
   }
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+  {
+    char exeBuf[4096];
+    uint32_t exeSize = static_cast<uint32_t>(sizeof(exeBuf));
+    if (_NSGetExecutablePath(exeBuf, &exeSize) == 0) {
+      std::error_code ec;
+      auto realPath = std::filesystem::canonical(exeBuf, ec);
+      Platform::setExecutablePath(ec ? std::string(exeBuf) : realPath.string());
+    }
+  }
+#endif
 
 #ifdef __SWITCH__
   s_bootLog = fopen("sdmc:/heroes_lore_boot.log", "a");
@@ -71,6 +89,26 @@ int main(int argc, char** argv) {
     dataDir = ""; // No Android APK, os assets ficam na raiz do AssetManager
 #elif defined(__SWITCH__)
     dataDir = "reference/extracted"; // No Switch, readAsset resolve via romfs:/ ou relativo
+#elif defined(__APPLE__)
+    {
+      std::vector<std::string> macCandidates;
+      if (char* basePath = SDL_GetBasePath()) {
+        std::string bp(basePath);
+        SDL_free(basePath);
+        macCandidates.push_back(bp + "assets");
+        macCandidates.push_back(bp);
+      }
+      macCandidates.push_back("assets");
+      macCandidates.push_back("reference/extracted");
+      macCandidates.push_back("../reference/extracted");
+      macCandidates.push_back("../assets");
+      for (const auto& c : macCandidates) {
+        std::string probe = c;
+        if (!probe.empty() && probe.back() != '/') probe += "/";
+        auto testBuf = Platform::readAsset(probe + "META-INF/MANIFEST.MF");
+        if (!testBuf.empty()) { dataDir = c; break; }
+      }
+    }
 #else
     const char* candidates[] = {
       "reference/extracted",

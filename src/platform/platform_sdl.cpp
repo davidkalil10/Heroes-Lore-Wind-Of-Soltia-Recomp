@@ -44,9 +44,15 @@
 #endif
 #endif
 
-#if defined(__SWITCH__) || defined(__linux__) || defined(__unix__)
+#if defined(__SWITCH__) || defined(__linux__) || defined(__unix__) || defined(__APPLE__)
 #include <sys/stat.h>
 #include <sys/types.h>
+#endif
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#define HL_IOS 1
+#endif
 #endif
 
 namespace hl {
@@ -594,6 +600,13 @@ bool Platform::init(int scale) {
         1280, 720,
         SDL_WINDOW_FULLSCREEN);
   }
+#elif defined(HL_IOS)
+  loadSettings();
+  s_window = SDL_CreateWindow(
+      "Heroes Lore: Wind of Soltia",
+      SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+      0, 0,
+      SDL_WINDOW_SHOWN | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_ALLOW_HIGHDPI);
 #else
   loadSettings();
   int winW = (s_savedWinW >= 240) ? s_savedWinW : 960;
@@ -694,7 +707,7 @@ bool Platform::init(int scale) {
   if (s_isFullscreen) {
     SDL_SetWindowFullscreen(s_window, SDL_WINDOW_FULLSCREEN_DESKTOP);
   }
-#if !defined(__ANDROID__)
+#if !defined(__ANDROID__) && !defined(HL_IOS)
   // Configura ícone da janela no desktop (Windows e Linux)
   auto iconBytes = Platform::readAsset("ui/app_icon.rgba");
   if (iconBytes.size() >= 8) {
@@ -712,7 +725,7 @@ bool Platform::init(int scale) {
 #endif
 #endif
   s_frameStartCounter = SDL_GetPerformanceCounter();
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(HL_IOS)
   Platform::showOsdMessage("Heroes Lore: Wind of Soltia\nPort Nativo Mobile [PT-BR]");
 #elif defined(__SWITCH__)
   Platform::showOsdMessage("Heroes Lore: Wind of Soltia\n[R3: FPS | Sel+Start: 16:9 | Sel+R3: Moldura]");
@@ -808,7 +821,7 @@ struct ActiveFinger {
 
 static std::vector<ActiveFinger> s_activeFingers;
 static int s_touchHeldDirection = 0;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(HL_IOS)
 static bool s_touchOverlayEnabled = true;
 #else
 static bool s_touchOverlayEnabled = false;
@@ -1482,7 +1495,8 @@ bool Platform::pollEvents(VM& vm) {
         }
       } else if (ev.type == SDL_FINGERDOWN) {
         int winW = 0, winH = 0;
-        SDL_GetWindowSize(s_window, &winW, &winH);
+        SDL_GetRendererOutputSize(s_renderer, &winW, &winH);
+        if (winW <= 0 || winH <= 0) SDL_GetWindowSize(s_window, &winW, &winH);
         float tx = 0, ty = 0;
         int tw = 0, th = 0;
         getTouchCoords(ev.tfinger, winW, winH, tx, ty, tw, th);
@@ -1529,7 +1543,8 @@ bool Platform::pollEvents(VM& vm) {
         }
       } else if (ev.type == SDL_FINGERDOWN) {
         int winW = 0, winH = 0;
-        SDL_GetWindowSize(s_window, &winW, &winH);
+        SDL_GetRendererOutputSize(s_renderer, &winW, &winH);
+        if (winW <= 0 || winH <= 0) SDL_GetWindowSize(s_window, &winW, &winH);
         float tx = 0, ty = 0;
         int tw = 0, th = 0;
         getTouchCoords(ev.tfinger, winW, winH, tx, ty, tw, th);
@@ -1841,7 +1856,7 @@ bool Platform::pollEvents(VM& vm) {
       }
     }
 
-#if !defined(__ANDROID__) && !defined(__SWITCH__)
+#if !defined(__ANDROID__) && !defined(__SWITCH__) && !defined(HL_IOS)
     // Cliques de mouse no PC Desktop (ignora toques sintetizados de touchscreen)
     else if (ev.type == SDL_MOUSEBUTTONDOWN) {
       if (ev.button.which != SDL_TOUCH_MOUSEID && ev.button.button == SDL_BUTTON_LEFT && g_display && g_display->current) {
@@ -2246,7 +2261,7 @@ void Platform::present() {
   // Renderiza o buffer do jogo J2ME 240x320
   SDL_RenderCopy(s_renderer, s_screenTexture, nullptr, &dstGame);
 
-#if defined(__ANDROID__) || defined(__SWITCH__)
+#if defined(__ANDROID__) || defined(__SWITCH__) || defined(HL_IOS)
   {
     drawGamepad(layout);
   }
@@ -2507,6 +2522,27 @@ std::vector<uint8_t> Platform::readAsset(const std::string& path) {
     rw = SDL_RWFromFile(alt.c_str(), "rb");
   }
 
+#ifdef __APPLE__
+  // 7. No macOS (.app/Contents/Resources) e iOS (bundle root), tenta via SDL_GetBasePath()
+  if (!rw) {
+    static std::string s_appleBasePath = []() {
+      char* p = SDL_GetBasePath();
+      if (!p) return std::string();
+      std::string s(p);
+      SDL_free(p);
+      return s;
+    }();
+    if (!s_appleBasePath.empty()) {
+      std::string alt1 = s_appleBasePath + "assets/" + clean;
+      rw = SDL_RWFromFile(alt1.c_str(), "rb");
+      if (!rw) {
+        std::string alt2 = s_appleBasePath + clean;
+        rw = SDL_RWFromFile(alt2.c_str(), "rb");
+      }
+    }
+  }
+#endif
+
 #ifdef __SWITCH__
   // 5. No Nintendo Switch, tenta via romfs:/
   if (!rw) {
@@ -2563,6 +2599,23 @@ std::string Platform::getStorageDir() {
 #elif defined(__ANDROID__)
   const char* path = SDL_AndroidGetInternalStoragePath();
   if (path && path[0] != '\0') return std::string(path);
+  return ".";
+#elif defined(__APPLE__)
+  char* pref = SDL_GetPrefPath("DavidKalilBraga", "HeroesLore");
+  if (pref && pref[0] != '\0') {
+    std::string dir(pref);
+    SDL_free(pref);
+    while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
+    return dir;
+  }
+  if (pref) SDL_free(pref);
+  const char* home = getenv("HOME");
+  if (home && home[0] != '\0') {
+    std::string dir = std::string(home) + "/Library/Application Support/DavidKalilBraga/HeroesLore";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    return dir;
+  }
   return ".";
 #elif defined(__linux__)
   const char* xdg = getenv("XDG_DATA_HOME");

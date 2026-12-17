@@ -37,6 +37,13 @@
   #endif
 #elif defined(__linux__)
   #include <curl/curl.h>
+#elif defined(__APPLE__)
+  #include <TargetConditionals.h>
+  #if TARGET_OS_IPHONE
+    #include "ios_http.h"
+  #else
+    #include <curl/curl.h>
+  #endif
 #endif
 
 namespace hl {
@@ -582,7 +589,7 @@ static HttpResponse winHttpRequest(const std::string& method, const std::string&
   return resp;
 }
 
-#elif defined(__SWITCH__) || (defined(__linux__) && !defined(__ANDROID__))
+#elif defined(__SWITCH__) || (defined(__linux__) && !defined(__ANDROID__)) || (defined(__APPLE__) && !TARGET_OS_IPHONE)
 
 static size_t curlWriteCallback(void* contents, size_t size, size_t nmemb, void* userp) {
   size_t total = size * nmemb;
@@ -738,10 +745,16 @@ static HttpResponse httpExecute(const std::string& method, const std::string& ur
                                const std::vector<std::string>& headers, const std::string& bodyData) {
 #if defined(_WIN32)
   return winHttpRequest(method, url, headers, bodyData);
-#elif defined(__SWITCH__) || (defined(__linux__) && !defined(__ANDROID__))
+#elif defined(__SWITCH__) || (defined(__linux__) && !defined(__ANDROID__)) || (defined(__APPLE__) && !TARGET_OS_IPHONE)
   return curlHttpRequest(method, url, headers, bodyData);
 #elif defined(__ANDROID__)
   return androidHttpRequest(method, url, headers, bodyData);
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+  auto r = iosHttpRequest(method, url, headers, bodyData, 20.0);
+  HttpResponse out;
+  out.statusCode = r.statusCode;
+  out.body = std::move(r.body);
+  return out;
 #else
   return HttpResponse{};
 #endif
@@ -947,6 +960,12 @@ static std::string getPlatformName() {
   return "Android";
 #elif defined(_WIN32)
   return "Windows";
+#elif defined(__APPLE__)
+#if TARGET_OS_IPHONE
+  return "iOS";
+#else
+  return "macOS";
+#endif
 #elif defined(__linux__)
   return "Linux";
 #else

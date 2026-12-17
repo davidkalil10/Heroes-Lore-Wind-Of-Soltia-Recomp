@@ -47,6 +47,17 @@
   #include <curl/curl.h>
   #include <unistd.h>
   #include <sys/stat.h>
+#elif defined(__APPLE__)
+  #include <TargetConditionals.h>
+  #if TARGET_OS_IPHONE
+    #include "ios_http.h"
+  #else
+    #include <curl/curl.h>
+    #include <unistd.h>
+    #include <sys/stat.h>
+    #include <sstream>
+    #include <filesystem>
+  #endif
 #endif
 
 namespace hl {
@@ -105,6 +116,10 @@ static std::vector<std::string> getCandidateAssetNames() {
   return { "heroes_lore_windows_x64.zip", "heroes_lore.zip", "heroes_lore.exe" };
 #elif defined(__linux__)
   return { "heroes_lore_linux_x86_64.AppImage" };
+#elif defined(__APPLE__) && !TARGET_OS_IPHONE
+  return { "heroes_lore_macos_arm64.zip" };
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+  return { "heroes_lore_ios.ipa" };
 #else
   return { "heroes_lore" };
 #endif
@@ -321,7 +336,7 @@ static bool winHttpDownloadFile(const std::string& url, const std::string& outPa
 }
 #endif
 
-#if defined(__SWITCH__) || (defined(__linux__) && !defined(__ANDROID__))
+#if defined(__SWITCH__) || (defined(__linux__) && !defined(__ANDROID__)) || (defined(__APPLE__) && !TARGET_OS_IPHONE)
 #if defined(__SWITCH__)
 static bool s_socketInitialized = false;
 #endif
@@ -525,7 +540,7 @@ void Updater::init() {
     s_socketInitialized = true;
     curl_global_init(CURL_GLOBAL_ALL);
   }
-#elif defined(__linux__) && !defined(__ANDROID__)
+#elif (defined(__linux__) && !defined(__ANDROID__)) || (defined(__APPLE__) && !TARGET_OS_IPHONE)
   curl_global_init(CURL_GLOBAL_ALL);
 #elif defined(__ANDROID__)
   androidInitJni();
@@ -541,7 +556,7 @@ void Updater::shutdown() {
     socketExit();
     s_socketInitialized = false;
   }
-#elif defined(__linux__) && !defined(__ANDROID__)
+#elif (defined(__linux__) && !defined(__ANDROID__)) || (defined(__APPLE__) && !TARGET_OS_IPHONE)
   curl_global_cleanup();
 #elif defined(__ANDROID__)
   if (s_activityClass) {
@@ -573,10 +588,12 @@ static int runCheckUpdateThread(void* data) {
   std::string json;
 #if defined(_WIN32)
   json = winHttpGet(L"api.github.com", L"/repos/davidkalil10/Heroes-Lore-Recomp/releases/latest");
-#elif defined(__SWITCH__) || (defined(__linux__) && !defined(__ANDROID__))
+#elif defined(__SWITCH__) || (defined(__linux__) && !defined(__ANDROID__)) || (defined(__APPLE__) && !TARGET_OS_IPHONE)
   json = curlHttpGet("https://api.github.com/repos/davidkalil10/Heroes-Lore-Recomp/releases/latest");
 #elif defined(__ANDROID__)
   json = androidHttpGet("https://api.github.com/repos/davidkalil10/Heroes-Lore-Recomp/releases/latest");
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+  json = iosHttpRequest("GET", "https://api.github.com/repos/davidkalil10/Heroes-Lore-Recomp/releases/latest", {}, "", 10.0).body;
 #endif
 
   std::lock_guard<std::mutex> lock(s_updaterMutex);
@@ -665,7 +682,7 @@ static int runDownloadThread(void* data) {
   bool ok = false;
 #if defined(_WIN32)
   ok = winHttpDownloadFile(downloadUrl, destPath);
-#elif defined(__SWITCH__) || (defined(__linux__) && !defined(__ANDROID__))
+#elif defined(__SWITCH__) || (defined(__linux__) && !defined(__ANDROID__)) || (defined(__APPLE__) && !TARGET_OS_IPHONE)
   ok = curlDownloadFile(downloadUrl, destPath);
 #elif defined(__ANDROID__)
   ok = androidDownloadFile(downloadUrl, destPath);
@@ -975,6 +992,28 @@ bool Updater::applyUpdate() {
   }
   return false;
 
+#elif defined(__APPLE__) && !TARGET_OS_IPHONE
+  {
+    // Verifica cabecalho PK do ZIP e salva pronto para troca atomica no confirmUpdate()
+    FILE* zf = fopen(tmpFile.c_str(), "rb");
+    if (!zf) return false;
+    unsigned char hdr[2] = {0, 0};
+    size_t nr = fread(hdr, 1, 2, zf);
+    fclose(zf);
+    if (nr < 2 || hdr[0] != 'P' || hdr[1] != 'K') {
+      remove(tmpFile.c_str());
+      return false;
+    }
+    std::string stagedZip = storage + "/" + s_releaseInfo.assetName;
+    remove(stagedZip.c_str());
+    if (rename(tmpFile.c_str(), stagedZip.c_str()) != 0) {
+      if (!copyFile(tmpFile, stagedZip)) return false;
+      remove(tmpFile.c_str());
+    }
+    Platform::showOsdMessage("Atualizacao pronta! Confirme para reiniciar.");
+    return true;
+  }
+
 #elif defined(__ANDROID__)
   std::string targetApk = storage + "/" + s_releaseInfo.assetName;
   remove(targetApk.c_str());
@@ -1007,7 +1046,12 @@ void Updater::dismissPrompt() {
 
 void Updater::confirmUpdate() {
   if (s_state == UpdateState::UPDATE_AVAILABLE) {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    iosOpenUrl("https://github.com/davidkalil10/Heroes-Lore-Recomp/releases/latest");
+    dismissPrompt();
+#else
     startDownload();
+#endif
   } else if (s_state == UpdateState::RESTART_READY) {
 #if defined(_WIN32)
     std::string targetExe = "heroes_lore.exe";
@@ -1023,6 +1067,84 @@ void Updater::confirmUpdate() {
     const char* appimage = getenv("APPIMAGE");
     if (appimage && appimage[0] != '\0') {
       execl(appimage, appimage, NULL);
+    }
+    Platform::requestQuit();
+#elif defined(__APPLE__) && !TARGET_OS_IPHONE
+    {
+      auto shQuote = [](const std::string& v) {
+        std::string out = "'";
+        for (char c : v) {
+          if (c == '\'') out += "'\\''";
+          else out += c;
+        }
+        out += "'";
+        return out;
+      };
+      std::string storage = Platform::getStorageDir();
+      std::string stagedZip = storage + "/" + s_releaseInfo.assetName;
+      std::filesystem::path exePath(Platform::getExecutablePath());
+      std::filesystem::path appPath = exePath.parent_path().parent_path().parent_path();
+      if (appPath.extension() == ".app" && std::filesystem::exists(stagedZip)) {
+        std::string scriptPath = storage + "/update_macos.sh";
+        std::string logPath = storage + "/last_update.log";
+        std::ostringstream ss;
+        ss << "#!/bin/sh\n"
+           << "PID=" << (long)::getpid() << "\n"
+           << "ZIP=" << shQuote(stagedZip) << "\n"
+           << "APP=" << shQuote(appPath.string()) << "\n"
+           << "WORK=" << shQuote(storage) << "\n"
+           << "LOG=" << shQuote(logPath) << "\n"
+           << R"(
+log() { echo "[$(date '+%Y-%m-%dT%H:%M:%S')] $1" >> "$LOG"; }
+log "Waiting for PID $PID to exit..."
+i=0
+while kill -0 "$PID" 2>/dev/null && [ $i -lt 240 ]; do sleep 0.25; i=$((i+1)); done
+sleep 0.5
+STAGE="$WORK/macos_staged"
+BACKUP="$WORK/macos_rollback.app"
+rm -rf "$STAGE" "$BACKUP"
+mkdir -p "$STAGE"
+if ! /usr/bin/ditto -x -k "$ZIP" "$STAGE" >> "$LOG" 2>&1; then
+  log "Extraction failed; keeping current version"
+  rm -rf "$STAGE"
+  /usr/bin/open "$APP"
+  exit 1
+fi
+NEW_APP=$(find "$STAGE" -maxdepth 2 -name "*.app" -type d | head -n 1)
+if [ -z "$NEW_APP" ]; then
+  log "No .app found in update archive"
+  rm -rf "$STAGE"
+  /usr/bin/open "$APP"
+  exit 1
+fi
+/usr/bin/xattr -dr com.apple.quarantine "$NEW_APP" 2>/dev/null
+if ! /usr/bin/codesign -v "$NEW_APP" >> "$LOG" 2>&1; then
+  log "Signature check failed; keeping current version"
+  rm -rf "$STAGE"
+  /usr/bin/open "$APP"
+  exit 1
+fi
+if mv "$APP" "$BACKUP" && mv "$NEW_APP" "$APP"; then
+  log "Update applied; launching $APP"
+  rm -rf "$BACKUP" "$STAGE" "$ZIP"
+else
+  log "Swap failed; rolling back"
+  rm -rf "$APP"
+  [ -d "$BACKUP" ] && mv "$BACKUP" "$APP"
+fi
+/usr/bin/open "$APP"
+)";
+        FILE* sf = fopen(scriptPath.c_str(), "wb");
+        if (sf) {
+          std::string script = ss.str();
+          fwrite(script.data(), 1, script.size(), sf);
+          fclose(sf);
+          chmod(scriptPath.c_str(), 0755);
+          std::string cmd = "nohup /bin/sh " + shQuote(scriptPath) + " >/dev/null 2>&1 &";
+          int rc = std::system(cmd.c_str());
+          (void)rc;
+        }
+      }
     }
     Platform::requestQuit();
 #elif defined(__ANDROID__)

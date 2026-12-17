@@ -1,4 +1,4 @@
-name: Build Multiplatform & Release (Switch, Switch 2, Windows, Linux, Android)
+name: Build Multiplatform & Release (Switch, Switch 2, Windows, Linux, macOS, iOS, Android)
 
 on:
   push:
@@ -184,6 +184,100 @@ jobs:
           path: heroes_lore_linux_x86_64.AppImage
 
   # ==============================================================================
+  # 3b. macOS arm64 (App Bundle autocontido .app em ZIP)
+  # ==============================================================================
+  build-macos:
+    name: macOS arm64 (.app ZIP)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Install macOS Build Dependencies
+        run: |
+          brew install cmake ninja pkg-config sdl2 sdl2_mixer
+
+      - name: Compile macOS Binary
+        run: |
+          cmake -B build_mac -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+          cmake --build build_mac --parallel
+
+      - name: Package macOS App Bundle
+        run: |
+          python3 tools/prepare_macos_app.py --exe build_mac/heroes_lore --out dist_macos --no-keep-app
+          ls -lh dist_macos/heroes_lore_macos_arm64.zip
+
+      - name: Upload macOS Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: heroes_lore_macos_zip
+          path: dist_macos/heroes_lore_macos_arm64.zip
+
+  # ==============================================================================
+  # 3c. iOS arm64 (IPA para AltStore / SideStore / Sideloadly / Xcode)
+  # ==============================================================================
+  build-ios:
+    name: iOS arm64 (.ipa)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Install iOS Build Dependencies
+        run: |
+          brew install cmake ninja
+
+      - name: Cache Third-Party SDL2 & SDL2_mixer
+        uses: actions/cache@v4
+        with:
+          path: |
+            third_party/SDL2
+            third_party/SDL2_mixer
+          key: ${{ runner.os }}-ios-sdl2-2.30.12-mixer-2.8.0
+
+      - name: Fetch Third-Party SDL2 and SDL2_mixer
+        run: |
+          mkdir -p third_party
+          if [ ! -f "third_party/SDL2/include/SDL.h" ]; then
+            rm -rf third_party/SDL2
+            git clone --depth 1 --branch release-2.30.12 https://github.com/libsdl-org/SDL.git third_party/SDL2
+          fi
+          if [ ! -f "third_party/SDL2_mixer/include/SDL_mixer.h" ]; then
+            rm -rf third_party/SDL2_mixer
+            git clone --depth 1 --branch release-2.8.0 https://github.com/libsdl-org/SDL_mixer.git third_party/SDL2_mixer
+          fi
+
+      - name: Compile iOS Device Binary (arm64)
+        run: |
+          cmake -B build_ios -G Ninja \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build build_ios --parallel
+
+      - name: Package iOS IPA
+        run: |
+          mkdir -p Payload
+          cp -R build_ios/heroes_lore.app Payload/HeroesLore.app
+          ICON_SRC="assets/icon.png"
+          [ -f "$ICON_SRC" ] || ICON_SRC="assets/logo_512.png"
+          sips -s format png -z 120 120 "$ICON_SRC" --out Payload/HeroesLore.app/AppIcon60x60@2x.png >/dev/null
+          sips -s format png -z 180 180 "$ICON_SRC" --out Payload/HeroesLore.app/AppIcon60x60@3x.png >/dev/null
+          sips -s format png -z 152 152 "$ICON_SRC" --out Payload/HeroesLore.app/AppIcon76x76@2x.png >/dev/null
+          zip -qry heroes_lore_ios.ipa Payload
+          ls -lh heroes_lore_ios.ipa
+
+      - name: Upload iOS Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: heroes_lore_ios_ipa
+          path: heroes_lore_ios.ipa
+
+  # ==============================================================================
   # 4. Android (APKs Universal & ARM64)
   # ==============================================================================
   build-android:
@@ -256,7 +350,7 @@ jobs:
   # ==============================================================================
   release:
     name: Publicar Release Multiplataforma
-    needs: [build-switch, build-switch2, build-windows, build-linux, build-android]
+    needs: [build-switch, build-switch2, build-windows, build-linux, build-macos, build-ios, build-android]
     if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.create_release == true)
     runs-on: ubuntu-latest
     permissions:
@@ -284,6 +378,16 @@ jobs:
         with:
           name: heroes_lore_linux_appimage
 
+      - name: Baixar Artefato macOS
+        uses: actions/download-artifact@v4
+        with:
+          name: heroes_lore_macos_zip
+
+      - name: Baixar Artefato iOS
+        uses: actions/download-artifact@v4
+        with:
+          name: heroes_lore_ios_ipa
+
       - name: Baixar Artefato Android
         uses: actions/download-artifact@v4
         with:
@@ -309,5 +413,7 @@ jobs:
             heroes_lore.exe
             heroes_lore_windows_x64.zip
             heroes_lore_linux_x86_64.AppImage
+            heroes_lore_macos_arm64.zip
+            heroes_lore_ios.ipa
             heroes_lore_android_universal.apk
             heroes_lore_android_arm64.apk

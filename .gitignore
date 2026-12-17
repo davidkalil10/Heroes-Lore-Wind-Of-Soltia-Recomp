@@ -1,5 +1,8 @@
 # Build artifacts
 build/
+build_mac/
+build_ios/
+dist_macos/
 bin/
 obj/
 AppDir/
