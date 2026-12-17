@@ -65,6 +65,7 @@ jobs:
         with:
           name: heroes_lore_switch_nro
           path: heroes_lore.nro
+          retention-days: 1
 
   # ==============================================================================
   # 2. Windows x64 (Portable ZIP)
@@ -130,6 +131,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: heroes_lore_windows_zip
+          retention-days: 1
           path: |
             heroes_lore_windows_x64.zip
             heroes_lore.exe
@@ -182,19 +184,20 @@ jobs:
         with:
           name: heroes_lore_linux_appimage
           path: heroes_lore_linux_x86_64.AppImage
+          retention-days: 1
 
   # ==============================================================================
-  # 3b. macOS arm64 (App Bundle autocontido .app em ZIP)
+  # 3b. macOS arm64 (.app ZIP) + iOS arm64 (.ipa) em um único runner macOS
   # ==============================================================================
-  build-macos:
-    name: macOS arm64 (.app ZIP)
-    runs-on: macos-latest
+  build-apple:
+    name: macOS arm64 & iOS arm64
+    runs-on: macos-15
 
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Install macOS Build Dependencies
+      - name: Install Apple Build Dependencies
         run: |
           brew install cmake ninja pkg-config sdl2 sdl2_mixer
 
@@ -213,21 +216,7 @@ jobs:
         with:
           name: heroes_lore_macos_zip
           path: dist_macos/heroes_lore_macos_arm64.zip
-
-  # ==============================================================================
-  # 3c. iOS arm64 (IPA para AltStore / SideStore / Sideloadly / Xcode)
-  # ==============================================================================
-  build-ios:
-    name: iOS arm64 (.ipa)
-    runs-on: macos-latest
-
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      - name: Install iOS Build Dependencies
-        run: |
-          brew install cmake ninja
+          retention-days: 1
 
       - name: Cache Third-Party SDL2 & SDL2_mixer
         uses: actions/cache@v4
@@ -276,6 +265,7 @@ jobs:
         with:
           name: heroes_lore_ios_ipa
           path: heroes_lore_ios.ipa
+          retention-days: 1
 
   # ==============================================================================
   # 4. Android (APKs Universal & ARM64)
@@ -341,6 +331,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: heroes_lore_android_apks
+          retention-days: 1
           path: |
             heroes_lore_android_universal.apk
             heroes_lore_android_arm64.apk
@@ -350,7 +341,7 @@ jobs:
   # ==============================================================================
   release:
     name: Publicar Release Multiplataforma
-    needs: [build-switch, build-switch2, build-windows, build-linux, build-macos, build-ios, build-android]
+    needs: [build-switch, build-switch2, build-windows, build-linux, build-apple, build-android]
     if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.create_release == true)
     runs-on: ubuntu-latest
     permissions:
